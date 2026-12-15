@@ -17,16 +17,16 @@ class MainHook : IXposedHookLoadPackage {
 
         private val LOGGED_PROPS = ConcurrentHashMap.newKeySet<String>()
 
-        // HANYA properti fitur tersembunyi yang terkonfirmasi ada di DEX GameSpace 3.7.11.051.
-        // Flag tata letak (hot_space, pova_space, def_off) sengaja dikecualikan agar UI tidak tertimpa.
-        private val HIDDEN_FEATURE_BOOLS = mapOf(
+        private val TARGET_BOOL_PROPS = mapOf(
+            "ro.tr_smartbutton.shoulderbutton20.feature.support" to true,
+            "ro.tr_game.shoulder_key.support" to true,
             "ro.tr_game.ray_tracing.support" to true,
             "ro.tr_game.report_rate.support" to true,
-            "ro.tr_game.shoulder_key.support" to true,
             "ro.tr_game.eye_care.support" to true,
             "ro.tr_game.hide_icon.support" to true,
             "ro.tr_game.user_center.support" to true,
             "ro.tr_game.magic_voice.support" to true,
+            "ro.tr_game.magic_voice_v2.support" to true,
             "ro.tr_dynamicbar.support" to true,
             "ro.tr_mistouch.feature.support" to true,
             "persist.tr_thermal.pump.support" to true,
@@ -37,16 +37,6 @@ class MainHook : IXposedHookLoadPackage {
             "ro.vendor.tran.ir.led.back" to true,
             "ro.vendor.tran_0012ir" to true
         )
-
-        private val HIDDEN_FEATURE_STRINGS = HIDDEN_FEATURE_BOOLS.mapValues { (_, v) ->
-            if (v) "1" else "0"
-        } + mapOf(
-            "ro.tr_game.touch_master.model" to "1"
-        )
-
-        private val HIDDEN_FEATURE_INTS = HIDDEN_FEATURE_BOOLS.mapValues { (_, v) ->
-            if (v) 1 else 0
-        }
     }
 
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
@@ -54,14 +44,11 @@ class MainHook : IXposedHookLoadPackage {
 
         val cl = lpparam.classLoader
         hookCoreFeatures(cl)
-        hookHiddenFeatureProperties(cl)
+        hookSystemPropertiesSafe(cl)
     }
 
-    /**
-     * 1. Pertahankan 100% hook spesifik milikmu yang sudah terbukti memunculkan menu.
-     */
     private fun hookCoreFeatures(cl: ClassLoader) {
-        // ShoulderKeyHelper.h(Context) -> true (hanya method 'h', jangan wildcard)
+        // 1. ShoulderKeyHelper.h(Context) -> true
         runCatching {
             val clazz = XposedHelpers.findClass(
                 "com.transsion.gamespace.manager.ShoulderKeyHelper",
@@ -75,38 +62,50 @@ class MainHook : IXposedHookLoadPackage {
             )
             XposedBridge.log("$TAG: ShoulderKeyHelper.h(Context) -> true")
         }.onFailure {
-            XposedBridge.log("$TAG: Gagal hook ShoulderKeyHelper.h: ${it.message}")
+            XposedBridge.log("$TAG: Skip ShoulderKeyHelper.h: ${it.message}")
         }
 
-        // GameSpaceViewModel.w(Context) & g0(boolean, boolean)
+        // 2. GameSpaceViewModel (dipisah per method agar kegagalan 'w' tidak membatalkan 'g0')
         runCatching {
             val vmClass = XposedHelpers.findClass(
                 "com.transsion.gamespace.viewmodel.GameSpaceViewModel",
                 cl
             )
-            XposedHelpers.findAndHookMethod(
-                vmClass,
-                "w",
-                Context::class.java,
-                XC_MethodReplacement.returnConstant(true)
-            )
-            XposedHelpers.findAndHookMethod(
-                vmClass,
-                "g0",
-                Boolean::class.javaPrimitiveType,
-                Boolean::class.javaPrimitiveType,
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        param.args[0] = true
+
+            // Cetak signature method GameSpaceViewModel sekali untuk melacak nama R8 versi 3.7.11.051
+            dumpBooleanAndContextMethods(vmClass)
+
+            runCatching {
+                XposedHelpers.findAndHookMethod(
+                    vmClass,
+                    "w",
+                    Context::class.java,
+                    XC_MethodReplacement.returnConstant(true)
+                )
+                XposedBridge.log("$TAG: GameSpaceViewModel.w(Context) -> true")
+            }.onFailure {
+                XposedBridge.log("$TAG: GameSpaceViewModel.w tidak ditemukan di versi ini")
+            }
+
+            runCatching {
+                XposedHelpers.findAndHookMethod(
+                    vmClass,
+                    "g0",
+                    Boolean::class.javaPrimitiveType,
+                    Boolean::class.javaPrimitiveType,
+                    object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            param.args[0] = true
+                        }
                     }
-                }
-            )
-            XposedBridge.log("$TAG: GameSpaceViewModel.w() & g0() hooked")
-        }.onFailure {
-            XposedBridge.log("$TAG: Gagal hook GameSpaceViewModel: ${it.message}")
+                )
+                XposedBridge.log("$TAG: GameSpaceViewModel.g0(Z, Z) hooked")
+            }.onFailure {
+                XposedBridge.log("$TAG: GameSpaceViewModel.g0 tidak ditemukan di versi ini")
+            }
         }
 
-        // MagicVoiceRepository.A(List) -> emptyList
+        // 3. MagicVoiceRepository.A(List) -> emptyList
         runCatching {
             val repoClass = XposedHelpers.findClass(
                 "com.transsion.magicvoice.data.MagicVoiceRepository",
@@ -124,15 +123,14 @@ class MainHook : IXposedHookLoadPackage {
             )
             XposedBridge.log("$TAG: MagicVoiceRepository.A(List) -> emptyList")
         }.onFailure {
-            XposedBridge.log("$TAG: Gagal hook MagicVoiceRepository.A: ${it.message}")
+            XposedBridge.log("$TAG: Skip MagicVoiceRepository.A: ${it.message}")
         }
     }
 
     /**
-     * 2. Buka fitur tersembunyi lain (Ray Tracing, Touch Report Rate, 4D Vibration,
-     * Thermal Pump, Back LED, Eye Care) tanpa mengubah properti tata letak UI.
+     * Override properti dengan menjaga tipe format string ("true" tetap "true", "0"/"" menjadi "1").
      */
-    private fun hookHiddenFeatureProperties(cl: ClassLoader) {
+    private fun hookSystemPropertiesSafe(cl: ClassLoader) {
         val propClasses = listOf(
             "android.os.SystemProperties",
             "com.transsion.hubsdk.api.os.TranSystemProperties",
@@ -150,28 +148,33 @@ class MainHook : IXposedHookLoadPackage {
                         "get", "getString" -> XposedBridge.hookMethod(method, object : XC_MethodHook() {
                             override fun afterHookedMethod(param: MethodHookParam) {
                                 val key = param.args[0] as? String ?: return
-                                HIDDEN_FEATURE_STRINGS[key]?.let { overrideVal ->
-                                    logUnlockOnce(key, param.result, overrideVal)
-                                    param.result = overrideVal
+                                if (key == "ro.tr_game.touch_master.model") {
+                                    param.result = "1"
+                                    return
                                 }
+                                val enabled = TARGET_BOOL_PROPS[key] ?: return
+                                val orig = param.result as? String
+                                val newVal = when {
+                                    orig.equals("true", true) || orig.equals("false", true) ->
+                                        if (enabled) "true" else "false"
+                                    else -> if (enabled) "1" else "0"
+                                }
+                                if (LOGGED_PROPS.add(key)) {
+                                    XposedBridge.log("$TAG: [Prop] $key ($orig -> $newVal)")
+                                }
+                                param.result = newVal
                             }
                         })
                         "getBoolean" -> XposedBridge.hookMethod(method, object : XC_MethodHook() {
                             override fun afterHookedMethod(param: MethodHookParam) {
                                 val key = param.args[0] as? String ?: return
-                                HIDDEN_FEATURE_BOOLS[key]?.let { overrideVal ->
-                                    logUnlockOnce(key, param.result, overrideVal)
-                                    param.result = overrideVal
-                                }
+                                TARGET_BOOL_PROPS[key]?.let { param.result = it }
                             }
                         })
                         "getInt" -> XposedBridge.hookMethod(method, object : XC_MethodHook() {
                             override fun afterHookedMethod(param: MethodHookParam) {
                                 val key = param.args[0] as? String ?: return
-                                HIDDEN_FEATURE_INTS[key]?.let { overrideVal ->
-                                    logUnlockOnce(key, param.result, overrideVal)
-                                    param.result = overrideVal
-                                }
+                                TARGET_BOOL_PROPS[key]?.let { param.result = if (it) 1 else 0 }
                             }
                         })
                     }
@@ -180,9 +183,17 @@ class MainHook : IXposedHookLoadPackage {
         }
     }
 
-    private fun logUnlockOnce(key: String, oldVal: Any?, newVal: Any) {
-        if (LOGGED_PROPS.add(key)) {
-            XposedBridge.log("$TAG: [Unlocked] $key ($oldVal -> $newVal)")
+    private fun dumpBooleanAndContextMethods(clazz: Class<*>) {
+        val sb = StringBuilder("$TAG: [VM Methods] ")
+        for (m in clazz.declaredMethods) {
+            val params = m.parameterTypes.joinToString(",") { it.simpleName }
+            if (m.returnType == Boolean::class.javaPrimitiveType ||
+                m.parameterTypes.contains(Context::class.java) ||
+                m.parameterTypes.contains(Boolean::class.javaPrimitiveType)
+            ) {
+                sb.append("${m.name}($params):${m.returnType.simpleName} | ")
+            }
         }
+        XposedBridge.log(sb.toString())
     }
 }
