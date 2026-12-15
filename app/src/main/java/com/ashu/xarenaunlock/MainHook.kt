@@ -137,6 +137,7 @@ class MainHook : IXposedHookLoadPackage {
     }
 
     private fun hookSmartPanelApp(cl: ClassLoader) {
+        // 1. Kosongkan daftar hitam MagicVoice pada SmartPanel
         runCatching {
             val spRepo = XposedHelpers.findClass("com.transsion.gamemode.data.repository.MagicVoiceRepository", cl)
             for (method in spRepo.declaredMethods) {
@@ -146,6 +147,37 @@ class MainHook : IXposedHookLoadPackage {
             }
         }
 
+        // 2. Buka gerbang dukungan paket game pada ShoulderFunHelper.o(String)
+        runCatching {
+            val sfHelper = XposedHelpers.findClass("com.transsion.gamemode.shoulderkey.ShoulderFunHelper", cl)
+            XposedHelpers.findAndHookMethod(
+                sfHelper, "o", String::class.java,
+                object : XC_MethodReplacement() {
+                    override fun replaceHookedMethod(param: MethodHookParam): Any {
+                        val pkg = param.args[0] as? String ?: ""
+                        if (LOGGED_KEYS.add("SF#o($pkg)")) {
+                            XposedBridge.log("$TAG: [SP-Hook] ShoulderFunHelper.o($pkg) -> true")
+                        }
+                        return true
+                    }
+                }
+            )
+            for (method in sfHelper.declaredMethods) {
+                if (method.name in setOf("n", "p") && method.returnType == Boolean::class.javaPrimitiveType) {
+                    XposedBridge.hookMethod(method, object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            val argsStr = param.args?.joinToString(",") ?: ""
+                            val tagKey = "SF#${method.name}($argsStr)"
+                            if (LOGGED_KEYS.add(tagKey)) {
+                                XposedBridge.log("$TAG: [SP-Eval] $tagKey -> ${param.result}")
+                            }
+                        }
+                    })
+                }
+            }
+        }
+
+        // 3. Tahan exception HAL sensor tombol bahu fisik pada ShoulderKeyFunc
         runCatching {
             val skFunc = XposedHelpers.findClass("com.transsion.gamemode.shoulderkey.ShoulderKeyFunc", cl)
             for (method in skFunc.declaredMethods) {
@@ -157,29 +189,6 @@ class MainHook : IXposedHookLoadPackage {
                         }
                     }
                 })
-            }
-        }
-
-        val inspectTargets = mapOf(
-            "com.transsion.gamemode.widget.logic.GameWidgetManager" to setOf("b", "d", "e", "g", "h", "i"),
-            "com.transsion.gamemode.shoulderkey.ShoulderFunHelper" to setOf("n", "o", "p"),
-            "com.transsion.common.command.bypass.BypassChargingManager" to setOf("b")
-        )
-
-        for ((className, methodNames) in inspectTargets) {
-            val clazz = XposedHelpers.findClassIfExists(className, cl) ?: continue
-            for (method in clazz.declaredMethods) {
-                if (method.name in methodNames && method.returnType == Boolean::class.javaPrimitiveType) {
-                    XposedBridge.hookMethod(method, object : XC_MethodHook() {
-                        override fun afterHookedMethod(param: MethodHookParam) {
-                            val argsStr = param.args?.joinToString(",") ?: ""
-                            val tagKey = "${clazz.simpleName}#${method.name}($argsStr)"
-                            if (LOGGED_KEYS.add(tagKey)) {
-                                XposedBridge.log("$TAG: [SP-Eval] $tagKey -> ${param.result}")
-                            }
-                        }
-                    })
-                }
             }
         }
     }
