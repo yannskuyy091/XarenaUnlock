@@ -18,15 +18,10 @@ class MainHook : IXposedHookLoadPackage {
 
         private val LOGGED_KEYS = ConcurrentHashMap.newKeySet<String>()
 
-        // Gabungan properti fitur untuk GameSpace (Lobi) dan SmartPanel (Sidebar In-Game).
-        // Properti pengubah tata letak merek (pova_space, itel_space, hot_space, def_off) dikecualikan.
         private val TARGET_BOOL_PROPS = mapOf(
-            // Shoulder Key / Trigger Virtual
             "ro.tr_game.shoulder_key.support" to true,
             "ro.tr_smartbutton.shoulderbutton20.feature.support" to true,
             "ro.tr_game.magic_button.support" to true,
-
-            // 4D Vibration (SmartPanel & GameSpace)
             "ro.tr_game.four_d_vibration.support" to true,
             "ro.tr_vibrate.device.support" to true,
             "ro.tr_vibrate.realvib05.feature.support" to true,
@@ -36,8 +31,6 @@ class MainHook : IXposedHookLoadPackage {
             "ro.vendor.tran_vib_gamespace" to true,
             "ro.vendor.tran_vib3_support" to true,
             "ro.vendor.tran_vib3_z_support" to true,
-
-            // Esports Mode, Touch & Virtual Control
             "ro.tr_game.e_sport_mode.support" to true,
             "ro.tr_game.esportsvirtualctrl.support" to true,
             "ro.tr_game.tp_esports10.feature.support" to true,
@@ -49,8 +42,6 @@ class MainHook : IXposedHookLoadPackage {
             "ro.tr_game.report_rate.support" to true,
             "ro.tr_mistouch.feature.support" to true,
             "ro.vendor.tran_mistouch_support" to true,
-
-            // Magic Voice, Voice Touch, Combo, Ella & AI Strategy
             "ro.tr_game.magic_voice.support" to true,
             "ro.tr_game.magic_voice_v2.support" to true,
             "ro.tr_game.changer.support" to true,
@@ -58,8 +49,6 @@ class MainHook : IXposedHookLoadPackage {
             "ro.tr_game.game_combo.support" to true,
             "ro.tr_game.ai_strategy.support" to true,
             "ro.tr_game.ella.support" to true,
-
-            // Bypass Charging, Cooling, Display & GPU
             "ro.tr_game.bypass_charging.support" to true,
             "ro.tr_battery.full_scene_bypass_charging.feature.support" to true,
             "ro.tr_charge.bypass_def_on.support" to true,
@@ -72,8 +61,6 @@ class MainHook : IXposedHookLoadPackage {
             "ro.tr_power.aipowerlab.support" to true,
             "ro.tr_game.enhancement.support" to true,
             "ro.tr_game.eye_care.support" to true,
-
-            // Utilitas Sidebar, Rekam & LED
             "ro.tr_game.hide_icon.support" to true,
             "ro.tr_game.user_center.support" to true,
             "ro.tr_game.guard.support" to true,
@@ -99,12 +86,12 @@ class MainHook : IXposedHookLoadPackage {
             PKG_GAMESPACE -> {
                 val cl = lpparam.classLoader
                 hookGameSpaceApp(cl)
-                hookSystemPropertiesSafe(cl, "GS")
+                hookSystemPropertiesSafe(cl)
             }
             PKG_SMARTPANEL -> {
                 val cl = lpparam.classLoader
                 hookSmartPanelApp(cl)
-                hookSystemPropertiesSafe(cl, "SP")
+                hookSystemPropertiesSafe(cl)
             }
         }
     }
@@ -113,19 +100,15 @@ class MainHook : IXposedHookLoadPackage {
         runCatching {
             val clazz = XposedHelpers.findClass("com.transsion.gamespace.manager.ShoulderKeyHelper", cl)
             XposedHelpers.findAndHookMethod(clazz, "h", Context::class.java, XC_MethodReplacement.returnConstant(true))
-            XposedBridge.log("$TAG: [GS] ShoulderKeyHelper.h(Context) -> true")
         }
 
         runCatching {
             val vmClass = XposedHelpers.findClass("com.transsion.gamespace.viewmodel.GameSpaceViewModel", cl)
-
             runCatching {
                 XposedHelpers.findAndHookMethod(vmClass, "p", Context::class.java, XC_MethodReplacement.returnConstant(true))
-                XposedBridge.log("$TAG: [GS] GameSpaceViewModel.p(Context) -> true")
             }
             runCatching {
                 XposedHelpers.findAndHookMethod(vmClass, "w", XC_MethodReplacement.returnConstant(true))
-                XposedBridge.log("$TAG: [GS] GameSpaceViewModel.w() -> true")
             }
             runCatching {
                 XposedHelpers.findAndHookMethod(
@@ -137,7 +120,6 @@ class MainHook : IXposedHookLoadPackage {
                         }
                     }
                 )
-                XposedBridge.log("$TAG: [GS] GameSpaceViewModel.g0(Z, Z) -> true")
             }
         }
 
@@ -151,23 +133,21 @@ class MainHook : IXposedHookLoadPackage {
                     }
                 }
             )
-            XposedBridge.log("$TAG: [GS] MagicVoiceRepository.A(List) -> emptyList")
         }
     }
 
     private fun hookSmartPanelApp(cl: ClassLoader) {
-        // 1. Kosongkan daftar hitam game pada MagicVoiceRepository di dalam SmartPanel
+        // 1. Kosongkan daftar hitam MagicVoice pada SmartPanel
         runCatching {
             val spRepo = XposedHelpers.findClass("com.transsion.gamemode.data.repository.MagicVoiceRepository", cl)
             for (method in spRepo.declaredMethods) {
                 if (method.name == "getMagicVoiceBlackList") {
                     XposedBridge.hookMethod(method, XC_MethodReplacement.returnConstant(emptyList<Any>()))
-                    XposedBridge.log("$TAG: [SP] MagicVoiceRepository.getMagicVoiceBlackList -> emptyList")
                 }
             }
         }
 
-        // 2. Tahan exception sensor bahu fisik pada ShoulderKeyFunc agar sidebar virtual trigger tidak crash
+        // 2. Tahan exception HAL sensor tombol bahu fisik pada ShoulderKeyFunc
         runCatching {
             val skFunc = XposedHelpers.findClass("com.transsion.gamemode.shoulderkey.ShoulderKeyFunc", cl)
             for (method in skFunc.declaredMethods) {
@@ -182,29 +162,32 @@ class MainHook : IXposedHookLoadPackage {
             }
         }
 
-        // 3. Cetak signature boolean helper SmartPanel yang tidak ter-obfuscate untuk identifikasi lanjutan
-        val helperClasses = listOf(
-            "com.transsion.gamemode.shoulderkey.ShoulderFunHelper",
-            "com.transsion.gamemode.fourdvibration.FourDVibrationHelper",
-            "com.transsion.gamemode.esportmode.ESportModeManager",
-            "com.transsion.common.command.bypass.BypassChargingManager",
-            "com.transsion.gamemode.widget.logic.GameWidgetManager"
+        // 3. Pantau nilai kembalian method boolean pada GameWidgetManager, ShoulderFunHelper, dan BypassChargingManager
+        val inspectTargets = mapOf(
+            "com.transsion.gamemode.widget.logic.GameWidgetManager" to setOf("b", "d", "e", "g", "h", "i"),
+            "com.transsion.gamemode.shoulderkey.ShoulderFunHelper" to setOf("n", "o", "p"),
+            "com.transsion.common.command.bypass.BypassChargingManager" to setOf("b")
         )
-        for (className in helperClasses) {
+
+        for ((className, methodNames) in inspectTargets) {
             val clazz = XposedHelpers.findClassIfExists(className, cl) ?: continue
-            val sigs = clazz.declaredMethods
-                .filter { it.returnType == Boolean::class.javaPrimitiveType }
-                .joinToString(", ") { m ->
-                    val p = m.parameterTypes.joinToString(",") { it.simpleName }
-                    "${m.name}($p):Z"
+            for (method in clazz.declaredMethods) {
+                if (method.name in methodNames && method.returnType == Boolean::class.javaPrimitiveType) {
+                    XposedBridge.hookMethod(method, object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            val argsStr = param.args?.joinToString(",") ?: ""
+                            val tagKey = "${clazz.simpleName}#${method.name}($argsStr)"
+                            if (LOGGED_KEYS.add(tagKey)) {
+                                XposedBridge.log("$TAG: [SP-Eval] $tagKey -> ${param.result}")
+                            }
+                        }
+                    })
                 }
-            if (sigs.isNotEmpty()) {
-                XposedBridge.log("$TAG: [SP-Helper] ${clazz.simpleName} -> $sigs")
             }
         }
     }
 
-    private fun hookSystemPropertiesSafe(cl: ClassLoader, procTag: String) {
+    private fun hookSystemPropertiesSafe(cl: ClassLoader) {
         val propClasses = listOf(
             "android.os.SystemProperties",
             "com.transsion.hubsdk.api.os.TranSystemProperties",
@@ -215,6 +198,54 @@ class MainHook : IXposedHookLoadPackage {
         for (className in propClasses) {
             runCatching {
                 val clazz = XposedHelpers.findClass(className, cl)
+                for (method in clazz.declaredMethods) {
+                    if (method.parameterTypes.isEmpty() || method.parameterTypes[0] != String::class.java) continue
+
+                    when (method.name) {
+                        "get", "getString" -> XposedBridge.hookMethod(method, object : XC_MethodHook() {
+                            override fun afterHookedMethod(param: MethodHookParam) {
+                                val key = param.args[0] as? String ?: return
+                                TARGET_CUSTOM_STRINGS[key]?.let {
+                                    param.result = it
+                                    return
+                                }
+                                val enabled = TARGET_BOOL_PROPS[key] ?: return
+                                val orig = param.result as? String
+                                param.result = when {
+                                    orig.equals("true", true) || orig.equals("false", true) ->
+                                        if (enabled) "true" else "false"
+                                    else -> if (enabled) "1" else "0"
+                                }
+                            }
+                        })
+                        "getBoolean" -> XposedBridge.hookMethod(method, object : XC_MethodHook() {
+                            override fun afterHookedMethod(param: MethodHookParam) {
+                                val key = param.args[0] as? String ?: return
+                                TARGET_BOOL_PROPS[key]?.let { param.result = it }
+                            }
+                        })
+                        "getInt" -> XposedBridge.hookMethod(method, object : XC_MethodHook() {
+                            override fun afterHookedMethod(param: MethodHookParam) {
+                                val key = param.args[0] as? String ?: return
+                                TARGET_BOOL_PROPS[key]?.let { param.result = if (it) 1 else 0 }
+                            }
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    private fun defaultReturn(type: Class<*>): Any? = when (type) {
+        Boolean::class.javaPrimitiveType -> false
+        Int::class.javaPrimitiveType -> 0
+        Long::class.javaPrimitiveType -> 0L
+        Float::class.javaPrimitiveType -> 0f
+        Double::class.javaPrimitiveType -> 0.0
+        else -> null
+    }
+}
+val clazz = XposedHelpers.findClass(className, cl)
                 for (method in clazz.declaredMethods) {
                     if (method.parameterTypes.isEmpty() || method.parameterTypes[0] != String::class.java) continue
 
