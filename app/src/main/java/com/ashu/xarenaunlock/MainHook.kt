@@ -48,11 +48,19 @@ class MainHook : IXposedHookLoadPackage {
         "tran_battery_full_scene_bypass_charging_switch"
     )
 
+    private val enabledStringSettings = setOf(
+        "game_mode_support",
+        "support_turbo_switch",
+        "game_bypass_charging",
+        "bypass_charging",
+        "tran_battery_full_scene_bypass_charging_switch"
+    )
+
     override fun handleLoadPackage(lpparam: LoadPackageParam) {
         if (lpparam.packageName !in targetPackages) return
 
         hookSystemProperties(lpparam.classLoader)
-        hookSettingsProvider(lpparam.classLoader)
+        hookSettingsProvider()
         hookOverlayResources()
 
         if (lpparam.packageName == "com.transsion.gamespace.app") {
@@ -134,7 +142,7 @@ class MainHook : IXposedHookLoadPackage {
         )
     }
 
-    private fun hookSettingsProvider(classLoader: ClassLoader) {
+    private fun hookSettingsProvider() {
         listOf(Settings.System::class.java, Settings.Global::class.java, Settings.Secure::class.java).forEach { clazz ->
             safeHook(clazz, "getInt", ContentResolver::class.java, String::class.java, Int::class.javaPrimitiveType,
                 object : XC_MethodHook() {
@@ -142,6 +150,17 @@ class MainHook : IXposedHookLoadPackage {
                         val name = param.args[1] as? String ?: return
                         if (name in enabledIntSettings) {
                             param.result = 1
+                        }
+                    }
+                }
+            )
+
+            safeHook(clazz, "getString", ContentResolver::class.java, String::class.java,
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val name = param.args[1] as? String ?: return
+                        if (name in enabledStringSettings) {
+                            param.result = "1"
                         }
                     }
                 }
@@ -186,7 +205,6 @@ class MainHook : IXposedHookLoadPackage {
             classLoader
         ) ?: return
 
-        // Hook method tanpa parameter yang mengembalikan List/ArrayList jika ada
         binderClass.declaredMethods
             .filter { it.parameterCount == 0 && List::class.java.isAssignableFrom(it.returnType) }
             .forEach { method ->
