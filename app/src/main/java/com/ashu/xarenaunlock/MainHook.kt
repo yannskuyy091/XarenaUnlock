@@ -13,9 +13,12 @@ class MainHook : IXposedHookLoadPackage {
 
     companion object {
         private const val TAG = "XArenaUnlock"
-        private const val TARGET_PKG = "com.transsion.gamespace.app"
+        private val TARGET_PKGS = setOf(
+            "com.transsion.gamespace.app",
+            "com.transsion.smartpanel"
+        )
 
-        private val LOGGED_PROPS = ConcurrentHashMap.newKeySet<String>()
+        private val LOGGED_KEYS = ConcurrentHashMap.newKeySet<String>()
 
         private val TARGET_BOOL_PROPS = mapOf(
             "ro.tr_smartbutton.shoulderbutton20.feature.support" to true,
@@ -37,17 +40,24 @@ class MainHook : IXposedHookLoadPackage {
             "ro.vendor.tran.ir.led.back" to true,
             "ro.vendor.tran_0012ir" to true
         )
+
+        // Kandidat getter boolean di GameSpaceViewModel 3.7.11.051 untuk dipantau nilainya
+        private val VM_BOOL_GETTERS = setOf(
+            "G", "H", "I", "P", "Q", "R", "S", "T", "V", "W", "X", "a0", "m", "n", "o"
+        )
     }
 
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
-        if (lpparam.packageName != TARGET_PKG) return
+        if (lpparam.packageName !in TARGET_PKGS) return
 
         val cl = lpparam.classLoader
-        hookCoreFeatures(cl)
+        if (lpparam.packageName == "com.transsion.gamespace.app") {
+            hookGameSpaceApp(cl)
+        }
         hookSystemPropertiesSafe(cl)
     }
 
-    private fun hookCoreFeatures(cl: ClassLoader) {
+    private fun hookGameSpaceApp(cl: ClassLoader) {
         // 1. ShoulderKeyHelper.h(Context) -> true
         runCatching {
             val clazz = XposedHelpers.findClass(
@@ -61,30 +71,32 @@ class MainHook : IXposedHookLoadPackage {
                 XC_MethodReplacement.returnConstant(true)
             )
             XposedBridge.log("$TAG: ShoulderKeyHelper.h(Context) -> true")
-        }.onFailure {
-            XposedBridge.log("$TAG: Skip ShoulderKeyHelper.h: ${it.message}")
         }
 
-        // 2. GameSpaceViewModel (dipisah per method agar kegagalan 'w' tidak membatalkan 'g0')
+        // 2. GameSpaceViewModel: hook p(Context) (pengganti w(Context) di 3.7.11.051), w(), dan g0(Z, Z)
         runCatching {
             val vmClass = XposedHelpers.findClass(
                 "com.transsion.gamespace.viewmodel.GameSpaceViewModel",
                 cl
             )
 
-            // Cetak signature method GameSpaceViewModel sekali untuk melacak nama R8 versi 3.7.11.051
-            dumpBooleanAndContextMethods(vmClass)
+            runCatching {
+                XposedHelpers.findAndHookMethod(
+                    vmClass,
+                    "p",
+                    Context::class.java,
+                    XC_MethodReplacement.returnConstant(true)
+                )
+                XposedBridge.log("$TAG: GameSpaceViewModel.p(Context) -> true")
+            }
 
             runCatching {
                 XposedHelpers.findAndHookMethod(
                     vmClass,
                     "w",
-                    Context::class.java,
                     XC_MethodReplacement.returnConstant(true)
                 )
-                XposedBridge.log("$TAG: GameSpaceViewModel.w(Context) -> true")
-            }.onFailure {
-                XposedBridge.log("$TAG: GameSpaceViewModel.w tidak ditemukan di versi ini")
+                XposedBridge.log("$TAG: GameSpaceViewModel.w() -> true")
             }
 
             runCatching {
@@ -99,9 +111,24 @@ class MainHook : IXposedHookLoadPackage {
                         }
                     }
                 )
-                XposedBridge.log("$TAG: GameSpaceViewModel.g0(Z, Z) hooked")
-            }.onFailure {
-                XposedBridge.log("$TAG: GameSpaceViewModel.g0 tidak ditemukan di versi ini")
+                XposedBridge.log("$TAG: GameSpaceViewModel.g0(Z, Z) -> true")
+            }
+
+            // Pantau nilai kembalian getter boolean lain tanpa memaksanya terlebih dahulu
+            for (method in vmClass.declaredMethods) {
+                if (method.name in VM_BOOL_GETTERS &&
+                    method.parameterTypes.isEmpty() &&
+                    method.returnType == Boolean::class.javaPrimitiveType
+                ) {
+                    XposedBridge.hookMethod(method, object : XC_MethodHook() {
+                        override fun afterHookedMethod(param: MethodHookParam) {
+                            val key = "VM#${method.name}"
+                            if (LOGGED_KEYS.add(key)) {
+                                XposedBridge.log("$TAG: [VM Getter] ${method.name}() = ${param.result}")
+                            }
+                        }
+                    })
+                }
             }
         }
 
@@ -122,14 +149,9 @@ class MainHook : IXposedHookLoadPackage {
                 }
             )
             XposedBridge.log("$TAG: MagicVoiceRepository.A(List) -> emptyList")
-        }.onFailure {
-            XposedBridge.log("$TAG: Skip MagicVoiceRepository.A: ${it.message}")
         }
     }
 
-    /**
-     * Override properti dengan menjaga tipe format string ("true" tetap "true", "0"/"" menjadi "1").
-     */
     private fun hookSystemPropertiesSafe(cl: ClassLoader) {
         val propClasses = listOf(
             "android.os.SystemProperties",
@@ -159,7 +181,7 @@ class MainHook : IXposedHookLoadPackage {
                                         if (enabled) "true" else "false"
                                     else -> if (enabled) "1" else "0"
                                 }
-                                if (LOGGED_PROPS.add(key)) {
+                                if (LOGGED_KEYS.add(key)) {
                                     XposedBridge.log("$TAG: [Prop] $key ($orig -> $newVal)")
                                 }
                                 param.result = newVal
@@ -181,19 +203,5 @@ class MainHook : IXposedHookLoadPackage {
                 }
             }
         }
-    }
-
-    private fun dumpBooleanAndContextMethods(clazz: Class<*>) {
-        val sb = StringBuilder("$TAG: [VM Methods] ")
-        for (m in clazz.declaredMethods) {
-            val params = m.parameterTypes.joinToString(",") { it.simpleName }
-            if (m.returnType == Boolean::class.javaPrimitiveType ||
-                m.parameterTypes.contains(Context::class.java) ||
-                m.parameterTypes.contains(Boolean::class.javaPrimitiveType)
-            ) {
-                sb.append("${m.name}($params):${m.returnType.simpleName} | ")
-            }
-        }
-        XposedBridge.log(sb.toString())
     }
 }
