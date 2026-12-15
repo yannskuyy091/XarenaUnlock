@@ -245,6 +245,41 @@ class MainHook : IXposedHookLoadPackage {
         else -> null
     }
 }
+ig = param.result as? String
+                                param.result = when {
+                                    orig.equals("true", true) || orig.equals("false", true) ->
+                                        if (enabled) "true" else "false"
+                                    else -> if (enabled) "1" else "0"
+                                }
+                            }
+                        })
+                        "getBoolean" -> XposedBridge.hookMethod(method, object : XC_MethodHook() {
+                            override fun afterHookedMethod(param: MethodHookParam) {
+                                val key = param.args[0] as? String ?: return
+                                TARGET_BOOL_PROPS[key]?.let { param.result = it }
+                            }
+                        })
+                        "getInt" -> XposedBridge.hookMethod(method, object : XC_MethodHook() {
+                            override fun afterHookedMethod(param: MethodHookParam) {
+                                val key = param.args[0] as? String ?: return
+                                TARGET_BOOL_PROPS[key]?.let { param.result = if (it) 1 else 0 }
+                            }
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    private fun defaultReturn(type: Class<*>): Any? = when (type) {
+        Boolean::class.javaPrimitiveType -> false
+        Int::class.javaPrimitiveType -> 0
+        Long::class.javaPrimitiveType -> 0L
+        Float::class.javaPrimitiveType -> 0f
+        Double::class.javaPrimitiveType -> 0.0
+        else -> null
+    }
+}
 val clazz = XposedHelpers.findClass(className, cl)
                 for (method in clazz.declaredMethods) {
                     if (method.parameterTypes.isEmpty() || method.parameterTypes[0] != String::class.java) continue
