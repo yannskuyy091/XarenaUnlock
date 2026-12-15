@@ -137,7 +137,6 @@ class MainHook : IXposedHookLoadPackage {
     }
 
     private fun hookSmartPanelApp(cl: ClassLoader) {
-        // 1. Kosongkan daftar hitam MagicVoice pada SmartPanel
         runCatching {
             val spRepo = XposedHelpers.findClass("com.transsion.gamemode.data.repository.MagicVoiceRepository", cl)
             for (method in spRepo.declaredMethods) {
@@ -147,7 +146,6 @@ class MainHook : IXposedHookLoadPackage {
             }
         }
 
-        // 2. Tahan exception HAL sensor tombol bahu fisik pada ShoulderKeyFunc
         runCatching {
             val skFunc = XposedHelpers.findClass("com.transsion.gamemode.shoulderkey.ShoulderKeyFunc", cl)
             for (method in skFunc.declaredMethods) {
@@ -162,7 +160,6 @@ class MainHook : IXposedHookLoadPackage {
             }
         }
 
-        // 3. Pantau nilai kembalian method boolean pada GameWidgetManager, ShoulderFunHelper, dan BypassChargingManager
         val inspectTargets = mapOf(
             "com.transsion.gamemode.widget.logic.GameWidgetManager" to setOf("b", "d", "e", "g", "h", "i"),
             "com.transsion.gamemode.shoulderkey.ShoulderFunHelper" to setOf("n", "o", "p"),
@@ -211,6 +208,40 @@ class MainHook : IXposedHookLoadPackage {
                                 }
                                 val enabled = TARGET_BOOL_PROPS[key] ?: return
                                 val orig = param.result as? String
+                                param.result = when {
+                                    orig.equals("true", true) || orig.equals("false", true) ->
+                                        if (enabled) "true" else "false"
+                                    else -> if (enabled) "1" else "0"
+                                }
+                            }
+                        })
+                        "getBoolean" -> XposedBridge.hookMethod(method, object : XC_MethodHook() {
+                            override fun afterHookedMethod(param: MethodHookParam) {
+                                val key = param.args[0] as? String ?: return
+                                TARGET_BOOL_PROPS[key]?.let { param.result = it }
+                            }
+                        })
+                        "getInt" -> XposedBridge.hookMethod(method, object : XC_MethodHook() {
+                            override fun afterHookedMethod(param: MethodHookParam) {
+                                val key = param.args[0] as? String ?: return
+                                TARGET_BOOL_PROPS[key]?.let { param.result = if (it) 1 else 0 }
+                            }
+                        })
+                    }
+                }
+            }
+        }
+    }
+
+    private fun defaultReturn(type: Class<*>): Any? = when (type) {
+        Boolean::class.javaPrimitiveType -> false
+        Int::class.javaPrimitiveType -> 0
+        Long::class.javaPrimitiveType -> 0L
+        Float::class.javaPrimitiveType -> 0f
+        Double::class.javaPrimitiveType -> 0.0
+        else -> null
+    }
+}ig = param.result as? String
                                 param.result = when {
                                     orig.equals("true", true) || orig.equals("false", true) ->
                                         if (enabled) "true" else "false"
