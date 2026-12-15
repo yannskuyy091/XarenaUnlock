@@ -1,10 +1,12 @@
 package com.ashu.xarenaunlock
 
 import android.content.ContentResolver
+import android.content.res.Resources
 import android.provider.Settings
 import de.robv.android.xposed.IXposedHookLoadPackage
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XC_MethodReplacement
+import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
 import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam
 
@@ -15,8 +17,7 @@ class MainHook : IXposedHookLoadPackage {
         "com.transsion.smartpanel"
     )
 
-    // Blacklist fitur khusus hardware/chip pihak ketiga yang dapat memicu crash/blank screen jika dipaksa
-    private val hardwareBlockedProps = setOf(
+    private val blockedProps = setOf(
         "ro.odm.tr_display.pixelworks.feature.support",
         "ro.tr_display.mfrc.feature.support",
         "ro.tr_project.foldable_screen.support",
@@ -25,25 +26,18 @@ class MainHook : IXposedHookLoadPackage {
         "ro.os_flip_screen_support",
         "ro.tr_game.def_off.support",
         "ro.tr_video.default_off.support",
-        "ro.tr_social.default_off.support"
+        "ro.tr_social.default_off.support",
+        "ro.os_1g_go.support",
+        "ro.os_2g_go.support",
+        "ro.os_3g_go.support",
+        "ro.os_go.support"
     )
 
-    // Prefiks properti fitur gaming, audio, baterai, layar, dan performa Transsion
-    private val allowedFeaturePrefixes = listOf(
-        "ro.tr_game.",
-        "ro.tr_battery.",
-        "ro.tr_charge.",
-        "ro.tr_audio.esport",
-        "ro.tr_perf.game.",
-        "ro.tr_esports.",
-        "ro.tr_wifi_game_engine.",
-        "ro.tr_telephony.comm.game.",
-        "ro.tr_smartbutton.shoulderbutton",
-        "ro.tr_vibrate.",
-        "ro.tr_light.lock_brightness.",
-        "ro.os_game_",
-        "ro.odm_tr_powerhal.",
-        "ro.tran.display.game."
+    private val modelProps = mapOf(
+        "ro.tr_game.touch_master.model" to "1",
+        "ro.tr_game.control_adjustment.model" to "1",
+        "ro.tr_audio.noisereduce.model" to "1",
+        "persist.sys.tran.device.name" to "Infinix GT 30 Pro"
     )
 
     private val enabledIntSettings = setOf(
@@ -59,6 +53,7 @@ class MainHook : IXposedHookLoadPackage {
 
         hookSystemProperties(lpparam.classLoader)
         hookSettingsProvider(lpparam.classLoader)
+        hookOverlayResources()
 
         if (lpparam.packageName == "com.transsion.gamespace.app") {
             hookGameSpaceViewModel(lpparam.classLoader)
@@ -66,94 +61,91 @@ class MainHook : IXposedHookLoadPackage {
         }
     }
 
-    private fun isTargetFeatureProp(key: String): Boolean {
-        if (key in hardwareBlockedProps) return false
-        if (!key.endsWith(".support")) return false
-        return allowedFeaturePrefixes.any { key.startsWith(it) }
+    private fun isSupportedFeatureKey(key: String): Boolean {
+        if (key in blockedProps) return false
+        return key.endsWith(".support") && (
+            key.startsWith("ro.tr_") ||
+            key.startsWith("ro.os_") ||
+            key.startsWith("ro.odm") ||
+            key.startsWith("ro.tran") ||
+            key.startsWith("ro.vendor.tran")
+        )
     }
 
     private fun hookSystemProperties(classLoader: ClassLoader) {
         val sysProps = XposedHelpers.findClassIfExists("android.os.SystemProperties", classLoader) ?: return
 
-        runCatching {
-            XposedHelpers.findAndHookMethod(
-                sysProps,
-                "getBoolean",
-                String::class.java,
-                Boolean::class.javaPrimitiveType,
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        val key = param.args[0] as? String ?: return
-                        if (key == "persist.sys.tran.lucid.disabled") {
-                            param.result = false
-                        } else if (isTargetFeatureProp(key)) {
-                            param.result = true
-                        }
+        safeHook(sysProps, "getBoolean", String::class.java, Boolean::class.javaPrimitiveType,
+            object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val key = param.args[0] as? String ?: return
+                    if (key == "persist.sys.tran.lucid.disabled") {
+                        param.result = false
+                    } else if (isSupportedFeatureKey(key)) {
+                        param.result = true
                     }
                 }
-            )
+            }
+        )
+
+        safeHook(sysProps, "getInt", String::class.java, Int::class.javaPrimitiveType,
+            object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val key = param.args[0] as? String ?: return
+                    if (isSupportedFeatureKey(key)) {
+                        param.result = 1
+                    }
+                }
+            }
+        )
+
+        val stringHook = object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                val key = param.args[0] as? String ?: return
+                modelProps[key]?.let {
+                    param.result = it
+                    return
+                }
+                if (isSupportedFeatureKey(key)) {
+                    param.result = "1"
+                }
+            }
         }
 
-        runCatching {
-            XposedHelpers.findAndHookMethod(
-                sysProps,
-                "getInt",
-                String::class.java,
-                Int::class.javaPrimitiveType,
+        safeHook(sysProps, "get", String::class.java, String::class.java, stringHook)
+        safeHook(sysProps, "get", String::class.java, stringHook)
+    }
+
+    private fun hookOverlayResources() {
+        safeHook(Resources::class.java, "getBoolean", Int::class.javaPrimitiveType,
+            object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val res = param.thisObject as Resources
+                    val id = param.args[0] as Int
+                    val name = runCatching { res.getResourceEntryName(id) }.getOrNull() ?: return
+                    if ((name.startsWith("config_support") || name.startsWith("is_support") ||
+                            name.contains("magic_voice") || name.contains("bypass_charging")) &&
+                        !name.contains("fold") && !name.contains("flip") && !name.contains("pixelworks")
+                    ) {
+                        param.result = true
+                    }
+                }
+            }
+        )
+    }
+
+    private fun hookSettingsProvider(classLoader: ClassLoader) {
+        listOf(Settings.System::class.java, Settings.Global::class.java, Settings.Secure::class.java).forEach { clazz ->
+            safeHook(clazz, "getInt", ContentResolver::class.java, String::class.java, Int::class.javaPrimitiveType,
                 object : XC_MethodHook() {
                     override fun beforeHookedMethod(param: MethodHookParam) {
-                        val key = param.args[0] as? String ?: return
-                        if (isTargetFeatureProp(key)) {
+                        val name = param.args[1] as? String ?: return
+                        if (name in enabledIntSettings) {
                             param.result = 1
                         }
                     }
                 }
             )
-        }
-
-        runCatching {
-            XposedHelpers.findAndHookMethod(
-                sysProps,
-                "get",
-                String::class.java,
-                String::class.java,
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        val key = param.args[0] as? String ?: return
-                        if (isTargetFeatureProp(key)) {
-                            param.result = "1"
-                        }
-                    }
-                }
-            )
-        }
-    }
-
-    private fun hookSettingsProvider(classLoader: ClassLoader) {
-        val settingClasses = listOf(
-            Settings.System::class.java,
-            Settings.Global::class.java,
-            Settings.Secure::class.java
-        )
-
-        settingClasses.forEach { clazz ->
-            runCatching {
-                XposedHelpers.findAndHookMethod(
-                    clazz,
-                    "getInt",
-                    ContentResolver::class.java,
-                    String::class.java,
-                    Int::class.javaPrimitiveType,
-                    object : XC_MethodHook() {
-                        override fun beforeHookedMethod(param: MethodHookParam) {
-                            val name = param.args[1] as? String ?: return
-                            if (name in enabledIntSettings) {
-                                param.result = 1
-                            }
-                        }
-                    }
-                )
-            }
         }
     }
 
@@ -163,60 +155,58 @@ class MainHook : IXposedHookLoadPackage {
             classLoader
         ) ?: return
 
-        // Buka Magic Voice & MagicVoiceZeroScreen
-        runCatching {
-            XposedHelpers.findAndHookMethod(
-                vmClass,
-                "g0",
-                Boolean::class.javaPrimitiveType,
-                Boolean::class.javaPrimitiveType,
-                object : XC_MethodHook() {
-                    override fun beforeHookedMethod(param: MethodHookParam) {
-                        param.args[0] = true
-                        param.args[1] = true
-                    }
+        safeHook(vmClass, "g0", Boolean::class.javaPrimitiveType, Boolean::class.javaPrimitiveType,
+            object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    param.args[0] = true
+                    param.args[1] = true
                 }
-            )
-        }
-
-        // Bypass limitasi UI Trial / FreeProduct Game Accelerator
-        listOf("R", "Q", "T").forEach { method ->
-            runCatching {
-                XposedHelpers.findAndHookMethod(vmClass, method, XC_MethodReplacement.returnConstant(true))
             }
+        )
+
+        listOf("R", "Q", "T").forEach { methodName ->
+            safeHook(vmClass, methodName, XC_MethodReplacement.returnConstant(true))
         }
 
-        // Sisipkan badge FPS pada semua kartu game
-        runCatching {
-            XposedHelpers.findAndHookMethod(
-                vmClass,
-                "L",
-                String::class.java,
-                object : XC_MethodHook() {
-                    @Suppress("UNCHECKED_CAST")
-                    override fun afterHookedMethod(param: MethodHookParam) {
-                        val tags = (param.result as? ArrayList<String>) ?: ArrayList()
-                        if (!tags.contains("FPS")) tags.add(0, "FPS")
-                        param.result = tags
-                    }
+        safeHook(vmClass, "L", String::class.java,
+            object : XC_MethodHook() {
+                @Suppress("UNCHECKED_CAST")
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val tags = (param.result as? ArrayList<String>) ?: ArrayList()
+                    if (!tags.contains("FPS")) tags.add(0, "FPS")
+                    param.result = tags
                 }
-            )
-        }
+            }
+        )
     }
 
     private fun hookGameSpaceBinder(classLoader: ClassLoader) {
         val binderClass = XposedHelpers.findClassIfExists(
-            "com.transsion.gamespace.service.GameSpaceApiBinderService",
+            "com.transsion.ipctunnel.service.impl.GameSpaceApiService\$GameSpaceApiBinderService",
             classLoader
         ) ?: return
 
-        // Kosongkan blacklist paket Magic Voice
+        // Hook method tanpa parameter yang mengembalikan List/ArrayList jika ada
+        binderClass.declaredMethods
+            .filter { it.parameterCount == 0 && List::class.java.isAssignableFrom(it.returnType) }
+            .forEach { method ->
+                runCatching {
+                    XposedBridge.hookMethod(method, XC_MethodReplacement.returnConstant(ArrayList<String>()))
+                    XposedBridge.log("XArenaUnlock: Hooked binder list method ${method.name}")
+                }
+            }
+    }
+
+    private fun safeHook(clazz: Class<*>, methodName: String, vararg args: Any?) {
         runCatching {
-            XposedHelpers.findAndHookMethod(
-                binderClass,
-                "w",
-                XC_MethodReplacement.returnConstant(ArrayList<String>())
-            )
+            val found = XposedHelpers.findMethodExactIfExists(clazz, methodName, *args)
+            if (found != null) {
+                XposedHelpers.findAndHookMethod(clazz, methodName, *args)
+            } else {
+                XposedBridge.log("XArenaUnlock: Skip missing method ${clazz.name}#$methodName")
+            }
+        }.onFailure {
+            XposedBridge.log("XArenaUnlock: Failed hook ${clazz.name}#$methodName -> ${it.message}")
         }
     }
 }
